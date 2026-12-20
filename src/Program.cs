@@ -74,7 +74,10 @@ namespace KeychronDpi
             }
             set
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                // CreateSubKey, not OpenSubKey: a missing Run key used to make
+                // this silently do nothing (found by the sanity suite on a
+                // clean machine).
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
                     if (key == null)
                         return;
