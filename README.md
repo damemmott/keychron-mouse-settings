@@ -152,3 +152,19 @@ Windows 11 (26300), Keychron G6 HE receiver `3434:d05a`, firmware protocol v6:
 preset clicks, typed entry, slider drag, right-click preset save, tray
 hide/re-open, single-instance re-launch and the startup toggle were all
 exercised end to end against the real mouse (`tools\finaltest.ps1`).
+
+## Testing
+
+An automated sanity suite lives in
+**[`damemmott/keychron-dpi-test-suite`](https://github.com/damemmott/keychron-dpi-test-suite)** —
+22 cases across four tags (build artifacts, tray lifecycle, HID detection, UI-to-hardware
+interaction), driven by a dependency-free PowerShell runner that writes a JUnit report and window
+screenshots. The hardware cases skip automatically when no mouse is attached, and GitHub Actions
+runs the rest on every push:
+
+```powershell
+git clone https://github.com/damemmott/keychron-dpi.git
+git clone https://github.com/damemmott/keychron-dpi-test-suite.git
+cd keychron-dpi && powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+cd ..\keychron-dpi-test-suite && powershell -NoProfile -ExecutionPolicy Bypass -File .\run-tests.ps1
+```
