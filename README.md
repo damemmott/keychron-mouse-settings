@@ -1,7 +1,8 @@
-# Keychron DPI
+# Keychron Mouse Settings
 
 A tiny Windows tray app for changing the DPI of a Keychron gaming mouse
-(tested on the **Keychron G6 HE UltraLight Wireless Mouse**).
+(tested on the **Keychron G6 HE UltraLight Wireless Mouse**) — plus macros,
+profiles and a battery readout.
 
 No vendor software, no installer, no runtime to download — one ~90 KB
 executable that talks to the mouse directly over USB HID.
@@ -11,8 +12,8 @@ executable that talks to the mouse directly over USB HID.
 ## Quick start
 
 ```powershell
-git clone https://github.com/damemmott/keychron-dpi.git
-cd keychron-dpi
+git clone https://github.com/damemmott/keychron-mouse-settings.git
+cd keychron-mouse-settings
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # needs nothing but Windows
 .\dist\KeychronDpi.exe
 ```
@@ -176,8 +177,8 @@ screenshots. The hardware cases skip automatically when no mouse is attached, an
 runs the rest on every push:
 
 ```powershell
-git clone https://github.com/damemmott/keychron-dpi.git
+git clone https://github.com/damemmott/keychron-mouse-settings.git
 git clone https://github.com/damemmott/keychron-dpi-test-suite.git
-cd keychron-dpi && powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+cd keychron-mouse-settings && powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 cd ..\keychron-dpi-test-suite && powershell -NoProfile -ExecutionPolicy Bypass -File .\run-tests.ps1
 ```
