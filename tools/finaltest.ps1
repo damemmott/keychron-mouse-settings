@@ -165,6 +165,7 @@ Write-Host "  click 1: $afterOne"
 # State-independent: the entry must flip on the first click and come back
 # exactly as it started on the second, whatever it started as.
 if ("$before" -ne "$afterOne") { Write-Host 'PASS  toggle flips the Run entry' } else { Write-Host 'FAIL  toggle flips the Run entry'; $script:fail++ }
+if ("$afterOne" -eq '' -or "$afterOne" -match 'KeychronDpi\.exe') { Write-Host 'PASS  Run entry is a value the app writes' } else { Write-Host "FAIL  Run entry is a value the app writes (got '$afterOne')"; $script:fail++ }
 
 Click-Client 38 254 | Out-Null
 Start-Sleep -Milliseconds 500
