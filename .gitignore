@@ -1,0 +1,12 @@
+# Build output (build.ps1 regenerates these from src/)
+dist/
+app.ico
+
+# Visual Studio / editor noise
+.vs/
+*.user
+*.suo
+
+# OS noise
+Thumbs.db
+Desktop.ini
