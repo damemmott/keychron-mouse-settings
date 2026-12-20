@@ -8,12 +8,22 @@ executable that talks to the mouse directly over USB HID.
 
 ![window](docs/screenshot.png)
 
+## Quick start
+
+```powershell
+git clone https://github.com/damemmott/keychron-dpi.git
+cd keychron-dpi
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # needs nothing but Windows
+.\dist\KeychronDpi.exe
+```
+
 ## Features
 
 - **Frosted-glass window**: the panel is translucent and shows a live, blurred,
   darkened snapshot of whatever is behind it (an iOS-style glass look), with
-  hairline-outlined controls floating on top. It re-samples a few times a
-  second while the window is open, so the blur follows what you drag behind it.
+  hairline-outlined controls floating on top. It re-samples every couple of
+  seconds while the window is open — and skips the work entirely when nothing
+  behind it has moved.
 - **Slider** across the mouse's full range (50–40,000 in steps of 50 for the G6 HE),
   committed when you let go of the handle.
 - **Type an exact DPI** into the big number box and press Enter (or click away).
@@ -94,7 +104,7 @@ answer `0xB6` on usage page `0xFFC1`.
 **The glass backdrop** (`Glass` in `src/Ui.cs`) is rendered by hand, because
 Windows' own acrylic/mica backdrops only show through windows that draw with
 alpha — plain GDI content, which is what WinForms gives you, is painted over
-them. Every ~1.4 s while the window is open it:
+them. Every 2 s while the window is open it:
 
 1. copies the screen rectangle behind the window (`CopyFromScreen`, 44 px of
    margin),
@@ -106,7 +116,10 @@ them. Every ~1.4 s while the window is open it:
    transparent child controls paint themselves against.
 
 Controls draw translucent white fills on top of that, so they pick up whatever
-colour is behind them. The DPI box is a native edit control and cannot be
+colour is behind them. A sparse ring of 40 pixels around the window is sampled
+before any of the heavy work: if it matches the previous sample, the blur is
+skipped entirely, which is what keeps the cost near zero when nothing behind the
+window is moving. The DPI box is a native edit control and cannot be
 transparent, so its background is set to the average colour of the glass
 underneath it.
 
