@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -24,15 +24,6 @@ namespace KeychronDpi
         public static readonly Color AccentDim = Color.FromArgb(45, 64, 110);
         public static readonly Color Battery = Color.FromArgb(96, 202, 143);
         public static readonly Color Error = Color.FromArgb(255, 110, 110);
-
-        // Translucent whites used for the frosted-glass surfaces. These blend
-        // against the live backdrop the form paints, so they must stay alpha.
-        public static readonly Color GlassFill = Color.FromArgb(26, 255, 255, 255);
-        public static readonly Color GlassFillHover = Color.FromArgb(48, 255, 255, 255);
-        public static readonly Color GlassFillDown = Color.FromArgb(70, 255, 255, 255);
-        public static readonly Color GlassEdge = Color.FromArgb(40, 255, 255, 255);
-        public static readonly Color GlassHairline = Color.FromArgb(34, 255, 255, 255);
-        public static readonly Color GlassTrack = Color.FromArgb(64, 255, 255, 255);
 
         public static readonly Font Body = new Font("Segoe UI", 9f);
         public static readonly Font Small = new Font("Segoe UI", 8f);
@@ -88,337 +79,20 @@ namespace KeychronDpi
     }
 
     /// <summary>
-    /// Builds the frosted-glass backdrop: a blurred, tinted snapshot of whatever
-    /// is currently behind the window. DWM's own acrylic/mica backdrops do not
-    /// render behind plain GDI content, so the blur is done here instead.
+    /// Paints the area behind a child control: its own colour when it has an
+    /// opaque one, otherwise the form's background, so a transparent control
+    /// never punches a hole in the panel.
     /// </summary>
-    internal static class Glass
-    {
-        private const int Pad = 44;
-
-        /// <summary>Returns null when the screen cannot be sampled, or when the
-        /// backdrop has not changed since the last call — the caller keeps its
-        /// current background either way.</summary>
-        public static Bitmap Build(Rectangle windowOnScreen, Rectangle clientOnScreen, Size clientSize, ref int signature)
-        {
-            try
-            {
-                Rectangle cap = Rectangle.Inflate(windowOnScreen, Pad, Pad);
-                cap = Rectangle.Intersect(cap, SystemInformation.VirtualScreen);
-                if (cap.Width < windowOnScreen.Width || cap.Height < windowOnScreen.Height)
-                    return null; // window hangs off the desktop: nothing to sample
-
-                Bitmap raw = new Bitmap(cap.Width, cap.Height, PixelFormat.Format32bppArgb);
-                using (Graphics g = Graphics.FromImage(raw))
-                    g.CopyFromScreen(cap.Location, Point.Empty, raw.Size);
-
-                // Nothing behind us moved, so there is no point blurring again.
-                int sig = Sample(raw, cap, windowOnScreen);
-                if (sig == signature)
-                {
-                    raw.Dispose();
-                    return null;
-                }
-                signature = sig;
-
-                Rectangle hole = new Rectangle(
-                    windowOnScreen.X - cap.X, windowOnScreen.Y - cap.Y,
-                    windowOnScreen.Width, windowOnScreen.Height);
-                FillFromEdges(raw, hole);
-                Blur(raw, 13, 2);
-                Tint(raw, Color.FromArgb(190, 20, 22, 27));
-                Sheen(raw);
-
-                Rectangle crop = new Rectangle(
-                    clientOnScreen.X - cap.X, clientOnScreen.Y - cap.Y,
-                    clientSize.Width, clientSize.Height);
-
-                Bitmap glass = new Bitmap(clientSize.Width, clientSize.Height, PixelFormat.Format32bppArgb);
-                using (Graphics g = Graphics.FromImage(glass))
-                {
-                    // 1:1 copy, so no interpolation is needed
-                    g.DrawImage(raw, new Rectangle(0, 0, clientSize.Width, clientSize.Height),
-                        crop, GraphicsUnit.Pixel);
-                }
-                raw.Dispose();
-                return glass;
-            }
-            catch (Exception)
-            {
-                return null;
-            }
-        }
-
-        /// <summary>Reads a sparse ring of pixels around the window; two calls
-        /// with the same value mean the backdrop did not change.</summary>
-        private static int Sample(Bitmap bmp, Rectangle cap, Rectangle hole)
-        {
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
-                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                int stride = data.Stride;
-                byte[] px = new byte[stride * bmp.Height];
-                Marshal.Copy(data.Scan0, px, 0, px.Length);
-
-                int hash = 17;
-                for (int i = 0; i < 40; i++)
-                {
-                    // walk the ring just outside the window
-                    double t = i / 40.0 * 4.0;
-                    int side = (int)t;
-                    double u = t - side;
-                    int x, y;
-                    if (side == 0) { x = cap.Left + (int)(u * cap.Width); y = hole.Top - 2; }
-                    else if (side == 1) { x = hole.Right + 2; y = cap.Top + (int)(u * cap.Height); }
-                    else if (side == 2) { x = cap.Left + (int)(u * cap.Width); y = hole.Bottom + 2; }
-                    else { x = hole.Left - 2; y = cap.Top + (int)(u * cap.Height); }
-
-                    int lx = x - cap.Left;
-                    int ly = y - cap.Top;
-                    if (lx < 0 || ly < 0 || lx >= bmp.Width || ly >= bmp.Height)
-                        continue;
-                    int p = ly * stride + lx * 4;
-                    hash = hash * 31 + px[p];
-                    hash = hash * 31 + px[p + 1];
-                    hash = hash * 31 + px[p + 2];
-                }
-                return hash;
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-        }
-
-        /// <summary>Average colour of a rectangle of a bitmap, used to keep the
-        /// DPI text box looking like part of the glass.</summary>
-        public static Color Average(Bitmap bmp, Rectangle area)
-        {
-            if (bmp == null)
-                return Theme.Bg;
-            area = Rectangle.Intersect(area, new Rectangle(0, 0, bmp.Width, bmp.Height));
-            if (area.Width <= 0 || area.Height <= 0)
-                return Theme.Bg;
-
-            long r = 0, g = 0, b = 0, n = 0;
-            BitmapData data = bmp.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                int stride = data.Stride;
-                byte[] px = new byte[stride * area.Height];
-                Marshal.Copy(data.Scan0, px, 0, px.Length);
-                for (int y = 0; y < area.Height; y++)
-                {
-                    int row = y * stride;
-                    for (int x = 0; x < area.Width; x++)
-                    {
-                        int i = row + x * 4;
-                        b += px[i];
-                        g += px[i + 1];
-                        r += px[i + 2];
-                        n++;
-                    }
-                }
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-            if (n == 0)
-                return Theme.Bg;
-            return Color.FromArgb((int)(r / n), (int)(g / n), (int)(b / n));
-        }
-
-        /// <summary>Replaces the window's own rectangle with an edge-extended
-        /// fill, so none of our own pixels end up in the blur.</summary>
-        private static void FillFromEdges(Bitmap bmp, Rectangle hole)
-        {
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
-                ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-            try
-            {
-                int stride = data.Stride;
-                byte[] px = new byte[stride * bmp.Height];
-                Marshal.Copy(data.Scan0, px, 0, px.Length);
-
-                int left = Math.Max(0, hole.Left - 1);
-                int right = Math.Min(bmp.Width - 1, hole.Right);
-                int top = Math.Max(0, hole.Top - 1);
-                int bottom = Math.Min(bmp.Height - 1, hole.Bottom);
-
-                int y0 = Math.Max(0, hole.Top);
-                int y1 = Math.Min(bmp.Height, hole.Bottom);
-                int x0 = Math.Max(0, hole.Left);
-                int x1 = Math.Min(bmp.Width, hole.Right);
-
-                for (int y = y0; y < y1; y++)
-                {
-                    int row = y * stride;
-                    for (int x = x0; x < x1; x++)
-                    {
-                        int dl = x - hole.Left;
-                        int dr = hole.Right - 1 - x;
-                        int dt = y - hole.Top;
-                        int db = hole.Bottom - 1 - y;
-
-                        int sx = x, sy = y;
-                        if (Math.Min(dl, dr) <= Math.Min(dt, db))
-                            sx = dl <= dr ? left : right;
-                        else
-                            sy = dt <= db ? top : bottom;
-
-                        int src = sy * stride + sx * 4;
-                        int dst = row + x * 4;
-                        px[dst] = px[src];
-                        px[dst + 1] = px[src + 1];
-                        px[dst + 2] = px[src + 2];
-                        px[dst + 3] = px[src + 3];
-                    }
-                }
-                Marshal.Copy(px, 0, data.Scan0, px.Length);
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-        }
-
-        /// <summary>Two passes of a sliding-window box blur ≈ a Gaussian.</summary>
-        private static void Blur(Bitmap bmp, int radius, int passes)
-        {
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
-                ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-            try
-            {
-                int stride = data.Stride;
-                byte[] a = new byte[stride * bmp.Height];
-                byte[] b = new byte[a.Length];
-                Marshal.Copy(data.Scan0, a, 0, a.Length);
-
-                for (int p = 0; p < passes; p++)
-                {
-                    BlurH(a, b, bmp.Width, bmp.Height, stride, radius);
-                    BlurV(b, a, bmp.Width, bmp.Height, stride, radius);
-                }
-                Marshal.Copy(a, 0, data.Scan0, a.Length);
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-        }
-
-        private static void BlurH(byte[] s, byte[] d, int w, int h, int stride, int r)
-        {
-            int n = r * 2 + 1;
-            for (int y = 0; y < h; y++)
-            {
-                int row = y * stride;
-                for (int c = 0; c < 4; c++)
-                {
-                    int sum = 0;
-                    for (int i = -r; i <= r; i++)
-                        sum += s[row + Clamp(i, 0, w - 1) * 4 + c];
-                    for (int x = 0; x < w; x++)
-                    {
-                        d[row + x * 4 + c] = (byte)(sum / n);
-                        sum -= s[row + Clamp(x - r, 0, w - 1) * 4 + c];
-                        sum += s[row + Clamp(x + r + 1, 0, w - 1) * 4 + c];
-                    }
-                }
-            }
-        }
-
-        private static void BlurV(byte[] s, byte[] d, int w, int h, int stride, int r)
-        {
-            int n = r * 2 + 1;
-            for (int x = 0; x < w; x++)
-            {
-                int col = x * 4;
-                for (int c = 0; c < 4; c++)
-                {
-                    int sum = 0;
-                    for (int i = -r; i <= r; i++)
-                        sum += s[Clamp(i, 0, h - 1) * stride + col + c];
-                    for (int y = 0; y < h; y++)
-                    {
-                        d[y * stride + col + c] = (byte)(sum / n);
-                        sum -= s[Clamp(y - r, 0, h - 1) * stride + col + c];
-                        sum += s[Clamp(y + r + 1, 0, h - 1) * stride + col + c];
-                    }
-                }
-            }
-        }
-
-        private static void Tint(Bitmap bmp, Color tint)
-        {
-            int a = tint.A;
-            int keep = 255 - a;
-            int tr = tint.R * a;
-            int tg = tint.G * a;
-            int tb = tint.B * a;
-
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
-                ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-            try
-            {
-                int stride = data.Stride;
-                byte[] px = new byte[stride * bmp.Height];
-                Marshal.Copy(data.Scan0, px, 0, px.Length);
-                for (int y = 0; y < bmp.Height; y++)
-                {
-                    int row = y * stride;
-                    for (int x = 0; x < bmp.Width; x++)
-                    {
-                        int i = row + x * 4;
-                        px[i] = (byte)((px[i] * keep + tb) / 255);
-                        px[i + 1] = (byte)((px[i + 1] * keep + tg) / 255);
-                        px[i + 2] = (byte)((px[i + 2] * keep + tr) / 255);
-                    }
-                }
-                Marshal.Copy(px, 0, data.Scan0, px.Length);
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-        }
-
-        /// <summary>Soft light coming from above, the way glass panels read.</summary>
-        private static void Sheen(Bitmap bmp)
-        {
-            using (Graphics g = Graphics.FromImage(bmp))
-            using (LinearGradientBrush b = new LinearGradientBrush(
-                new Point(0, 0), new Point(0, bmp.Height),
-                Color.FromArgb(26, 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
-            {
-                g.FillRectangle(b, 0, 0, bmp.Width, bmp.Height / 2);
-            }
-        }
-
-        private static int Clamp(int v, int lo, int hi)
-        {
-            return v < lo ? lo : (v > hi ? hi : v);
-        }
-    }
-
-    /// <summary>Paints the form's live glass backdrop into a child control so
-    /// translucent fills blend against it instead of against black.</summary>
     internal static class Backdrop
     {
         public static void Paint(Control c, Graphics g)
         {
-            Form f = c.FindForm();
-            Image img = f == null ? null : f.BackgroundImage;
-            if (img != null)
-            {
-                g.DrawImage(img, -c.Left, -c.Top, img.Width, img.Height);
-                return;
-            }
             Color back = c.BackColor;
             if (back.A == 0)
+            {
+                Form f = c.FindForm();
                 back = f != null ? f.BackColor : Theme.Bg;
+            }
             g.Clear(back);
         }
     }
@@ -538,7 +212,7 @@ namespace KeychronDpi
             float x = x0 + (x1 - x0) * t;
 
             using (GraphicsPath p = Draw.Round(x0, cy - trackH / 2f, x1 - x0, trackH, trackH / 2f))
-            using (SolidBrush b = new SolidBrush(Enabled ? Theme.GlassTrack : Color.FromArgb(40, 255, 255, 255)))
+            using (SolidBrush b = new SolidBrush(Enabled ? Theme.Track : Color.FromArgb(40, 255, 255, 255)))
                 g.FillPath(b, p);
 
             float fillW = Math.Max(trackH, x - x0);
@@ -725,17 +399,17 @@ namespace KeychronDpi
             }
             else if (_down)
             {
-                fill = Theme.GlassFillDown;
+                fill = Color.FromArgb(62, 68, 80);
                 text = Theme.Text;
             }
             else if (_hover)
             {
-                fill = Theme.GlassFillHover;
+                fill = Theme.CardHover;
                 text = Theme.Text;
             }
             else
             {
-                fill = Theme.GlassFill;
+                fill = Theme.Card;
                 text = Theme.TextDim;
             }
 
@@ -745,7 +419,7 @@ namespace KeychronDpi
 
             using (Pen pen = new Pen(_active
                     ? Color.FromArgb(150, 150, 180, 255)
-                    : Theme.GlassEdge, 1f))
+                    : Theme.Line, 1f))
             using (GraphicsPath p = Draw.Round(0.5f, 0.5f, Width - 1f, Height - 1f, r))
                 g.DrawPath(pen, p);
 
@@ -790,9 +464,9 @@ namespace KeychronDpi
             if (_hover)
             {
                 using (GraphicsPath p = Draw.Round(0.5f, 0.5f, Width - 1f, Height - 1f, 7f))
-                using (SolidBrush b = new SolidBrush(Theme.GlassFillHover))
+                using (SolidBrush b = new SolidBrush(Theme.CardHover))
                     g.FillPath(b, p);
-                using (Pen pen = new Pen(Theme.GlassEdge, 1f))
+                using (Pen pen = new Pen(Theme.Line, 1f))
                 using (GraphicsPath p = Draw.Round(0.5f, 0.5f, Width - 1f, Height - 1f, 7f))
                     g.DrawPath(pen, p);
             }
@@ -879,7 +553,7 @@ namespace KeychronDpi
                 g.FillPath(b, p);
             if (!_checked)
             {
-                using (Pen pen = new Pen(Theme.GlassEdge, 1f))
+                using (Pen pen = new Pen(Theme.Line, 1f))
                 using (GraphicsPath p = Draw.Round(0.5f, 0.5f, w - 1f, h - 1f, h / 2f))
                     g.DrawPath(pen, p);
             }
@@ -980,7 +654,7 @@ namespace KeychronDpi
             using (GraphicsPath p = Draw.Round(0.5f, 0.5f, w - 1f, h - 1f, h / 2f))
             using (SolidBrush b = new SolidBrush(Color.FromArgb(34, 255, 255, 255)))
                 g.FillPath(b, p);
-            using (Pen pen = new Pen(Theme.GlassEdge, 1f))
+            using (Pen pen = new Pen(Theme.Line, 1f))
             using (GraphicsPath p = Draw.Round(0.5f, 0.5f, w - 1f, h - 1f, h / 2f))
                 g.DrawPath(pen, p);
 
@@ -1024,6 +698,370 @@ namespace KeychronDpi
         }
     }
 
+    /// <summary>
+    /// Pill that opens a dark context menu instead of a native ComboBox: the
+    /// stock combo draws its arrow button in light system colours, which does
+    /// not survive a look at the glass panel.
+    /// </summary>
+    internal sealed class DropDownButton : Control
+    {
+        private string[] _items;
+        private int _selected = -1;
+        private bool _hover;
+
+        public event Action<int> Selected;
+
+        public DropDownButton(string[] items)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            Height = 22;
+            _items = items ?? new string[0];
+        }
+
+        public int SelectedIndex
+        {
+            get { return _selected; }
+            set
+            {
+                if (value == _selected)
+                    return;
+                _selected = value;
+                SyncText();
+                Invalidate();
+            }
+        }
+
+        public string SelectedText
+        {
+            get
+            {
+                if (_selected < 0 || _selected >= _items.Length)
+                    return "";
+                return _items[_selected];
+            }
+        }
+
+        /// <summary>Mirrors the value into Text so UI Automation (and screen
+        /// readers) see what is picked instead of an empty name.</summary>
+        private void SyncText()
+        {
+            Text = SelectedText;
+        }
+
+        public void SetItems(string[] items, int selected)
+        {
+            _items = items ?? new string[0];
+            _selected = selected;
+            SyncText();
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Backdrop.Paint(this, g);
+
+            using (GraphicsPath p = Draw.Round(0.5f, 0.5f, Width - 1f, Height - 1f, 6f))
+            using (SolidBrush b = new SolidBrush(_hover ? Theme.CardHover : Theme.Card))
+                g.FillPath(b, p);
+            using (Pen pen = new Pen(Theme.Line, 1f))
+            using (GraphicsPath p = Draw.Round(0.5f, 0.5f, Width - 1f, Height - 1f, 6f))
+                g.DrawPath(pen, p);
+
+            string text = SelectedText;
+            Color color = text.Length == 0 ? Theme.Muted : Theme.Text;
+            RectangleF textArea = new RectangleF(9f, 0f, Width - 30f, Height);
+            StringFormat format = new StringFormat();
+            format.Alignment = StringAlignment.Near;
+            format.LineAlignment = StringAlignment.Center;
+            g.DrawString(text, Theme.Small, new SolidBrush(color), textArea, format);
+            format.Dispose();
+
+            // chevron
+            float cx = Width - 13f;
+            float cy = Height / 2f;
+            using (SolidBrush b = new SolidBrush(Theme.Muted))
+            {
+                PointF[] arrow = new PointF[3];
+                arrow[0] = new PointF(cx - 4f, cy - 2f);
+                arrow[1] = new PointF(cx + 4f, cy - 2f);
+                arrow[2] = new PointF(cx, cy + 3f);
+                g.FillPolygon(b, arrow);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left || _items.Length == 0)
+                return;
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Renderer = new DarkRenderer();
+            menu.ShowImageMargin = false;
+            menu.ForeColor = Theme.Text;
+            menu.BackColor = Theme.Card;
+
+            for (int i = 0; i < _items.Length; i++)
+            {
+                int index = i;
+                ToolStripMenuItem item = new ToolStripMenuItem(_items[i]);
+                item.Checked = index == _selected;
+                item.Click += delegate
+                {
+                    _selected = index;
+                    SyncText();
+                    Invalidate();
+                    if (Selected != null)
+                        Selected(index);
+                };
+                menu.Items.Add(item);
+            }
+            menu.Closed += delegate { menu.Dispose(); };
+            menu.Show(this, new Point(0, Height));
+        }
+    }
+
+    /// <summary>Bottom tab strip in the style of an iOS tab bar: labels with an
+    /// accent pill under the selected one, drawn straight onto the glass.</summary>
+    internal sealed class TabBar : Control
+    {
+        private readonly string[] _tabs;
+        private int _selected;
+
+        public event Action<int> TabChanged;
+
+        public TabBar(string[] tabs)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            _tabs = tabs;
+            Height = 38;
+            TabStop = true;
+        }
+
+        public int Selected
+        {
+            get { return _selected; }
+            set
+            {
+                if (value < 0 || value >= _tabs.Length || value == _selected)
+                    return;
+                _selected = value;
+                Invalidate();
+                if (TabChanged != null)
+                    TabChanged(value);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Backdrop.Paint(this, g);
+
+            using (Pen pen = new Pen(Theme.Line, 1f))
+                g.DrawLine(pen, 0f, 0.5f, Width, 0.5f);
+
+            StringFormat format = new StringFormat();
+            format.Alignment = StringAlignment.Center;
+            format.LineAlignment = StringAlignment.Center;
+
+            float slot = Width / (float)_tabs.Length;
+            for (int i = 0; i < _tabs.Length; i++)
+            {
+                bool active = i == _selected;
+                RectangleF area = new RectangleF(slot * i, 0f, slot, Height - 6f);
+
+                using (SolidBrush b = new SolidBrush(active ? Theme.Text : Theme.Muted))
+                    g.DrawString(_tabs[i], Theme.Preset, b, area, format);
+
+                if (active)
+                {
+                    float pillW = 34f;
+                    float pillH = 3f;
+                    float cx = slot * i + slot / 2f;
+                    using (GraphicsPath p = Draw.Round(cx - pillW / 2f, Height - pillH - 5f, pillW, pillH, pillH / 2f))
+                    using (SolidBrush b = new SolidBrush(Theme.Accent))
+                        g.FillPath(b, p);
+                }
+            }
+            format.Dispose();
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Left || keyData == Keys.Right;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left && _selected > 0)
+            {
+                Selected = _selected - 1;
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Right && _selected < _tabs.Length - 1)
+            {
+                Selected = _selected + 1;
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left)
+                return;
+            Focus();
+            int slot = (int)(e.X / (Width / (float)_tabs.Length));
+            if (slot >= 0 && slot < _tabs.Length)
+                Selected = slot;
+        }
+    }
+
+    /// <summary>Windows 11 dark caption for any window we own.</summary>
+    internal static class DarkFrame
+    {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        public static void Apply(IntPtr handle)
+        {
+            try
+            {
+                int enabled = 1;
+                if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    /// <summary>Modal one-line input, used for naming profiles.</summary>
+    internal sealed class PromptDialog : Form
+    {
+        private readonly TextBox _box;
+        private string _result;
+
+        private PromptDialog(string title, string initial)
+        {
+            Text = title;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(300, 104);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Body;
+
+            Label caption = new Label();
+            caption.AutoSize = false;
+            caption.Bounds = new Rectangle(16, 12, 268, 18);
+            caption.ForeColor = Theme.TextDim;
+            caption.BackColor = Color.Transparent;
+            caption.Text = "Name";
+            Controls.Add(caption);
+
+            _box = new TextBox();
+            _box.BorderStyle = BorderStyle.FixedSingle;
+            _box.Bounds = new Rectangle(16, 34, 268, 22);
+            _box.BackColor = Theme.Card;
+            _box.ForeColor = Theme.Text;
+            _box.Font = Theme.Body;
+            _box.Text = initial;
+            _box.KeyPress += delegate(object sender, KeyPressEventArgs e)
+            {
+                if (e.KeyChar == (char)13) { e.Handled = true; Accept(); }
+            };
+            _box.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Accept(); }
+                else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; DialogResult = DialogResult.Cancel; Close(); }
+            };
+            Controls.Add(_box);
+
+            RoundedButton ok = new RoundedButton();
+            ok.Bounds = new Rectangle(16, 68, 74, 24);
+            ok.Font = Theme.Small;
+            ok.Text = "OK";
+            ok.Active = true;
+            ok.Click += delegate { Accept(); };
+            Controls.Add(ok);
+
+            RoundedButton cancel = new RoundedButton();
+            cancel.Bounds = new Rectangle(98, 68, 74, 24);
+            cancel.Font = Theme.Small;
+            cancel.Text = "Cancel";
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(cancel);
+
+            AcceptButton = null;   // RoundedButton is not an IButtonControl
+            CancelButton = null;
+        }
+
+        private void Accept()
+        {
+            string name = _box.Text.Trim();
+            if (name.Length == 0)
+                return;
+            _result = name;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            DarkFrame.Apply(Handle);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            DarkFrame.Apply(Handle);
+            _box.Focus();
+            _box.SelectAll();
+        }
+
+        /// <summary>Returns the typed name, or null when cancelled.</summary>
+        public static string Ask(IWin32Window owner, string title, string initial)
+        {
+            using (PromptDialog dialog = new PromptDialog(title, initial))
+            {
+                if (dialog.ShowDialog(owner) == DialogResult.OK)
+                    return dialog._result;
+                return null;
+            }
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         public readonly DpiSlider Slider;
@@ -1041,7 +1079,41 @@ namespace KeychronDpi
         private readonly Label _startupLabel;
         private readonly Label _hint;
         private readonly Timer _errorTimer;
-        private readonly Timer _glassTimer;
+
+        // macro / profile page (assigned by BuildMacroPage, called from the ctor)
+        private readonly Profiles _profiles;
+        private readonly TabBar _tabBar;
+        private readonly Control[] _dpiPage;
+        private readonly Control[] _macroPage;
+        private DropDownButton _cboProfile;
+        private DropDownButton _cboAssign;
+        private ListBox _lstMacros;
+        private ListBox _lstSteps;
+        private TextBox _txtName;
+        private RoundedButton _btnProfileNew;
+        private RoundedButton _btnProfileRen;
+        private RoundedButton _btnProfileDel;
+        private RoundedButton _btnMacroNew;
+        private RoundedButton _btnMacroDel;
+        private RoundedButton _btnRecord;
+        private RoundedButton _btnStop;
+        private RoundedButton _btnDelay;
+        private RoundedButton _btnClickL;
+        private RoundedButton _btnClickR;
+        private RoundedButton _btnClickM;
+        private RoundedButton _btnAssign;
+        private Label _lblProfile;
+        private Label _lblMacros;
+        private Label _lblName;
+        private Label _lblAssign;
+        private Label _hintMacro;
+
+        private int _page;
+        private int _selectedMacro = -1;
+        private bool _recording;
+        private Macro _recordTarget;
+        private bool _suppressProfile;
+        private bool _suppressMacro;
 
         private readonly int[] _presetValues = new int[] { 400, 800, 1600, 3200, 6400 };
         private MouseState _state;
@@ -1051,9 +1123,6 @@ namespace KeychronDpi
         private bool _hintShown;
         private string _error;
         private DateTime _errorUntil = DateTime.MinValue;
-        private Bitmap _glass;
-        private int _glassSig = int.MinValue;
-        private DateTime _glassAt = DateTime.MinValue;
 
         public event Action<int> DpiCommitted;
         public event Action RefreshRequested;
@@ -1061,14 +1130,16 @@ namespace KeychronDpi
         public event Action<bool> StartupChanged;
         public event Action HiddenToTray;
         public event Action DeviceChanged;
+        public event Action<int> ActiveProfileChanged;
 
-        public MainForm()
+        public MainForm(Profiles profiles)
         {
+            _profiles = profiles;
             Text = "Keychron DPI";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(420, 300);
+            ClientSize = new Size(420, 344);
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Body;
@@ -1218,72 +1289,573 @@ namespace KeychronDpi
             _hint.Text = "Closing hides to tray  \u00B7  Right-click a preset to save the current DPI";
             Controls.Add(_hint);
 
+            _macroPage = BuildMacroPage();
+
             _errorTimer = new Timer();
             _errorTimer.Interval = 1000;
             _errorTimer.Tick += delegate { ClearExpiredError(); };
             _errorTimer.Start();
 
-            // Keeps the frosted backdrop in step with whatever moves behind the
-            // window; it is a snapshot, so it only needs a few times a second.
-            _glassTimer = new Timer();
-            _glassTimer.Interval = 2000;
-            _glassTimer.Tick += delegate
+            // Page membership decides what a tab switch shows; the status row,
+            // battery pill and refresh button belong to neither page.
+            List<Control> dpi = new List<Control>();
+            dpi.Add(ValueBox);
+            dpi.Add(_unit);
+            dpi.Add(Slider);
+            dpi.Add(_minLabel);
+            dpi.Add(_maxLabel);
+            for (int i = 0; i < _presets.Length; i++)
+                dpi.Add(_presets[i]);
+            dpi.Add(_startup);
+            dpi.Add(_startupLabel);
+            dpi.Add(_hint);
+            _dpiPage = dpi.ToArray();
+
+            _tabBar = new TabBar(new string[] { "DPI", "Macros" });
+            _tabBar.Bounds = new Rectangle(0, 306, 420, 38);
+            _tabBar.TabChanged += delegate(int index) { ShowPage(index); };
+            Controls.Add(_tabBar);
+
+            ShowPage(0);
+            RefreshProfileUi();
+            RefreshMacroUi();
+        }
+
+        // ------------------------------------------------------- macro page
+
+        private Label MakeLabel(string text, int x, int y, int w, Font font, Color color)
+        {
+            Label label = new Label();
+            label.AutoSize = false;
+            label.Bounds = new Rectangle(x, y, w, 18);
+            label.Font = font;
+            label.ForeColor = color;
+            label.BackColor = Color.Transparent;
+            label.Text = text;
+            label.TextAlign = ContentAlignment.MiddleLeft;
+            Controls.Add(label);
+            return label;
+        }
+
+        private RoundedButton MakeButton(string text, int x, int y, int w)
+        {
+            RoundedButton button = new RoundedButton();
+            button.Bounds = new Rectangle(x, y, w, 22);
+            button.Font = Theme.Small;
+            button.Text = text;
+            Controls.Add(button);
+            return button;
+        }
+
+        private ListBox MakeList(int x, int y, int w, int h)
+        {
+            ListBox list = new ListBox();
+            list.BorderStyle = BorderStyle.FixedSingle;
+            list.IntegralHeight = false;
+            list.Bounds = new Rectangle(x, y, w, h);
+            list.BackColor = Theme.Bg;
+            list.ForeColor = Theme.Text;
+            list.Font = Theme.Small;
+            Controls.Add(list);
+            return list;
+        }
+
+        private Control[] BuildMacroPage()
+        {
+            _lblProfile = MakeLabel("Profile", 20, 47, 44, Theme.Body, Theme.TextDim);
+            _cboProfile = new DropDownButton(null);
+            _cboProfile.Bounds = new Rectangle(68, 44, 132, 22);
+            Controls.Add(_cboProfile);
+            _btnProfileNew = MakeButton("New", 206, 44, 52);
+            _btnProfileRen = MakeButton("Rename", 262, 44, 64);
+            _btnProfileDel = MakeButton("Delete", 330, 44, 58);
+
+            _lblMacros = MakeLabel("Macros", 20, 76, 132, Theme.Body, Theme.TextDim);
+            _lstMacros = MakeList(20, 96, 132, 116);
+            _btnMacroNew = MakeButton("New", 20, 218, 62);
+            _btnMacroDel = MakeButton("Delete", 88, 218, 64);
+
+            _lblName = MakeLabel("Name", 164, 78, 40, Theme.Body, Theme.TextDim);
+            _txtName = new TextBox();
+            _txtName.BorderStyle = BorderStyle.FixedSingle;
+            _txtName.Bounds = new Rectangle(206, 76, 194, 22);
+            _txtName.BackColor = Theme.Bg;
+            _txtName.ForeColor = Theme.Text;
+            _txtName.Font = Theme.Small;
+            Controls.Add(_txtName);
+
+            _lstSteps = MakeList(164, 104, 236, 104);
+            _btnRecord = MakeButton("\u25CF Record", 164, 214, 74);
+            _btnStop = MakeButton("Stop", 244, 214, 56);
+            _btnDelay = MakeButton("+ 100 ms", 306, 214, 94);
+            _btnClickL = MakeButton("Left click", 164, 240, 84);
+            _btnClickR = MakeButton("Right click", 254, 240, 84);
+            _btnClickM = MakeButton("Middle", 344, 240, 56);
+
+            _lblAssign = MakeLabel("Assign to", 164, 266, 54, Theme.Body, Theme.TextDim);
+            _cboAssign = new DropDownButton(new string[] { "Middle button", "Back button", "Forward button" });
+            _cboAssign.Bounds = new Rectangle(222, 264, 96, 22);
+            Controls.Add(_cboAssign);
+            _btnAssign = MakeButton("Assign", 324, 264, 76);
+
+            _hintMacro = MakeLabel(
+                "Del removes a step  \u00B7  Esc stops recording  \u00B7  macros play while the app runs",
+                20, 288, 380, Theme.Hint, Color.FromArgb(105, 112, 124));
+
+            // ---------------------------------------------------------- wiring
+            _cboProfile.Selected += delegate(int index)
             {
-                if (Visible && WindowState != FormWindowState.Minimized && !IsEditing)
-                    RefreshGlass();
+                if (_suppressProfile)
+                    return;
+                if (index < 0 || index == _profiles.File.Active)
+                    return;
+                _profiles.SwitchTo(index);
+                _selectedMacro = -1;
+                RefreshMacroUi();
+                if (ActiveProfileChanged != null)
+                    ActiveProfileChanged(index);
             };
-            _glassTimer.Start();
+
+            _btnProfileNew.Click += delegate
+            {
+                string name = PromptDialog.Ask(this, "New profile", "Profile " + (_profiles.Count + 1));
+                if (name == null)
+                    return;
+                _profiles.AddProfile(name);
+                RefreshProfileUi();
+                _cboProfile.SelectedIndex = _profiles.File.Active;
+                if (ActiveProfileChanged != null)
+                    ActiveProfileChanged(_profiles.File.Active);
+            };
+
+            _btnProfileRen.Click += delegate
+            {
+                Profile profile = _profiles.Active;
+                string name = PromptDialog.Ask(this, "Rename profile", profile.Name);
+                if (name == null)
+                    return;
+                _profiles.RenameProfile(_profiles.File.Active, name);
+                RefreshProfileUi();
+                _cboProfile.SelectedIndex = _profiles.File.Active;
+                RefreshMacroUi();
+            };
+
+            _btnProfileDel.Click += delegate
+            {
+                if (_profiles.Count <= 1)
+                {
+                    FlashError("There has to be at least one profile.");
+                    return;
+                }
+                if (!_profiles.DeleteProfile(_profiles.File.Active))
+                    return;
+                _selectedMacro = -1;
+                RefreshProfileUi();
+                _cboProfile.SelectedIndex = _profiles.File.Active;
+                RefreshMacroUi();
+                if (ActiveProfileChanged != null)
+                    ActiveProfileChanged(_profiles.File.Active);
+            };
+
+            _btnMacroNew.Click += delegate
+            {
+                Macro macro = new Macro("Macro " + (_profiles.Active.Macros.Count + 1));
+                _profiles.Active.Macros.Add(macro);
+                _profiles.Save();
+                RefreshMacroUi();
+                SelectMacro(_profiles.Active.Macros.Count - 1);
+            };
+
+            _btnMacroDel.Click += delegate
+            {
+                if (_selectedMacro < 0)
+                    return;
+                _profiles.Active.RemoveMacro(_selectedMacro);
+                _profiles.Save();
+                _selectedMacro = Math.Min(_selectedMacro, _profiles.Active.Macros.Count - 1);
+                RefreshMacroUi();
+            };
+
+            _lstMacros.SelectedIndexChanged += delegate
+            {
+                if (_suppressMacro)
+                    return;
+                _selectedMacro = _lstMacros.SelectedIndex;
+                RefreshStepList();
+                RefreshNameBox();
+                RefreshAssignCombo();
+            };
+
+            _txtName.Leave += delegate
+            {
+                if (_selectedMacro < 0)
+                    return;
+                Macro macro = _profiles.Active.Macros[_selectedMacro];
+                string name = _txtName.Text.Trim();
+                if (name.Length == 0 || name == macro.Name)
+                {
+                    _txtName.Text = macro.Name;
+                    return;
+                }
+                macro.Name = name;
+                _profiles.Save();
+                RefreshMacroList();
+            };
+
+            _lstSteps.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode != Keys.Delete && e.KeyCode != Keys.Back)
+                    return;
+                e.SuppressKeyPress = true;
+                int step = _lstSteps.SelectedIndex;
+                if (_selectedMacro < 0 || step < 0)
+                    return;
+                _profiles.Active.Macros[_selectedMacro].Steps.RemoveAt(step);
+                _profiles.Save();
+                RefreshStepList();
+            };
+
+            _btnRecord.Click += delegate
+            {
+                if (_recording)
+                {
+                    MacroEngine.StopRecording();
+                    return;
+                }
+                Macro target = EnsureMacro();
+                if (target == null)
+                    return;
+                _recordTarget = target;
+
+                bool started = MacroEngine.StartRecording(
+                    delegate(MacroStep step)
+                    {
+                        _recordTarget.Steps.Add(step);
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            RefreshStepList();
+                            ScrollStepsToEnd();
+                        }));
+                    },
+                    delegate
+                    {
+                        _recording = false;
+                        _profiles.Save();
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            RefreshRecordButtons();
+                            RefreshMacroList();
+                            RefreshStepList();
+                        }));
+                    });
+
+                if (!started)
+                {
+                    FlashError("Could not start recording.");
+                    return;
+                }
+                _recording = true;
+                RefreshRecordButtons();
+            };
+
+            _btnStop.Click += delegate { MacroEngine.StopRecording(); };
+
+            _btnDelay.Click += delegate { AppendStep(new MacroStep(MacroStepType.Delay, 0, 100)); };
+            _btnClickL.Click += delegate { AppendClick(MacroEngine.ButtonLeft); };
+            _btnClickR.Click += delegate { AppendClick(MacroEngine.ButtonRight); };
+            _btnClickM.Click += delegate { AppendClick(MacroEngine.ButtonMiddle); };
+
+            _btnAssign.Click += delegate
+            {
+                if (_selectedMacro < 0 || _cboAssign.SelectedIndex < 0)
+                {
+                    FlashError("Pick a macro and a button first.");
+                    return;
+                }
+                _profiles.Active.Assign(ButtonFromCombo(_cboAssign.SelectedIndex), _selectedMacro);
+                _profiles.Save();
+                RefreshMacroList();
+                RefreshAssignCombo();
+            };
+
+            return new Control[]
+            {
+                _lblProfile, _cboProfile, _btnProfileNew, _btnProfileRen, _btnProfileDel,
+                _lblMacros, _lstMacros, _btnMacroNew, _btnMacroDel,
+                _lblName, _txtName, _lstSteps,
+                _btnRecord, _btnStop, _btnDelay, _btnClickL, _btnClickR, _btnClickM,
+                _lblAssign, _cboAssign, _btnAssign, _hintMacro
+            };
         }
 
-        // ------------------------------------------------------------- glass
-
-        /// <summary>Re-samples, blurs and tints whatever is behind the window
-        /// and installs it as the background everything else is drawn over.</summary>
-        public void RefreshGlass()
+        private static int ButtonFromCombo(int index)
         {
-            RefreshGlass(false);
+            if (index == 0) return MacroEngine.ButtonMiddle;
+            if (index == 1) return MacroEngine.ButtonBack;
+            return MacroEngine.ButtonForward;
         }
 
-        public void RefreshGlass(bool force)
+        private static int ComboFromButton(int button)
         {
-            if (WindowState == FormWindowState.Minimized)
+            if (button == MacroEngine.ButtonMiddle) return 0;
+            if (button == MacroEngine.ButtonBack) return 1;
+            return 2;
+        }
+
+        /// <summary>Selected macro, creating an empty one when there is none -
+        /// recording into nothing is the easiest way to lose a take.</summary>
+        private Macro EnsureMacro()
+        {
+            Profile profile = _profiles.Active;
+            if (_selectedMacro >= 0 && _selectedMacro < profile.Macros.Count)
+                return profile.Macros[_selectedMacro];
+            if (profile.Macros.Count == 0)
+            {
+                Macro created = new Macro("Macro 1");
+                profile.Macros.Add(created);
+                _profiles.Save();
+                RefreshMacroUi();
+                SelectMacro(0);
+                return created;
+            }
+            SelectMacro(0);
+            return profile.Macros[0];
+        }
+
+        private void SelectMacro(int index)
+        {
+            _suppressMacro = true;
+            _lstMacros.SelectedIndex = index;
+            _suppressMacro = false;
+            _selectedMacro = index;
+            // Re-run the list refresh: it owns the enabled states, and without
+            // it the name box stays disabled after "New" (the very first thing
+            // a user does with a fresh macro is name it).
+            RefreshMacroList();
+            RefreshStepList();
+            RefreshNameBox();
+            RefreshAssignCombo();
+        }
+
+        private void AppendStep(MacroStep step)
+        {
+            Macro macro = EnsureMacro();
+            if (macro == null)
                 return;
-            if (!force && (DateTime.UtcNow - _glassAt).TotalMilliseconds < 400)
+            macro.Steps.Add(step);
+            _profiles.Save();
+            RefreshStepList();
+            ScrollStepsToEnd();
+        }
+
+        private void AppendClick(int button)
+        {
+            AppendStep(new MacroStep(MacroStepType.MouseDown, button, 0));
+            AppendStep(new MacroStep(MacroStepType.MouseUp, button, 0));
+        }
+
+        private void ScrollStepsToEnd()
+        {
+            if (_lstSteps.Items.Count > 0)
+                _lstSteps.TopIndex = _lstSteps.Items.Count - 1;
+        }
+
+        private void RefreshRecordButtons()
+        {
+            _btnRecord.Text = _recording ? "\u25CF Recording\u2026" : "\u25CF Record";
+            _btnRecord.Active = _recording;
+            _btnStop.Enabled = _recording;
+            _btnDelay.Enabled = !_recording;
+            _btnMacroNew.Enabled = !_recording;
+            _btnMacroDel.Enabled = !_recording;
+        }
+
+        public void RefreshProfileUi()
+        {
+            string[] names = _profiles.Names();
+            _suppressProfile = true;
+            _cboProfile.SetItems(names, _profiles.File.Active);
+            _suppressProfile = false;
+            _btnProfileDel.Enabled = names.Length > 1;
+        }
+
+        private void RefreshMacroList()
+        {
+            Profile profile = _profiles.Active;
+            _suppressMacro = true;
+            _lstMacros.BeginUpdate();
+            _lstMacros.Items.Clear();
+            for (int i = 0; i < profile.Macros.Count; i++)
+            {
+                string suffix = "";
+                int button = profile.ButtonFor(i);
+                if (button >= 0)
+                    suffix = "  \u2192 " + ShortButtonName(button);
+                _lstMacros.Items.Add(profile.Macros[i].Name + suffix);
+            }
+            if (_selectedMacro >= _lstMacros.Items.Count)
+                _selectedMacro = _lstMacros.Items.Count - 1;
+            _lstMacros.SelectedIndex = _selectedMacro;
+            _lstMacros.EndUpdate();
+            _suppressMacro = false;
+
+            // Repaint now: Invalidate/Update alone can leave the list showing
+            // its previous contents until something else pokes it.
+
+            _btnMacroDel.Enabled = _selectedMacro >= 0;
+            _btnRecord.Enabled = true;
+            _btnAssign.Enabled = _selectedMacro >= 0;
+            _txtName.Enabled = _selectedMacro >= 0;
+            _lstSteps.Enabled = _selectedMacro >= 0;
+        }
+
+        private static string ShortButtonName(int button)
+        {
+            if (button == MacroEngine.ButtonMiddle) return "Middle";
+            if (button == MacroEngine.ButtonBack) return "Back";
+            if (button == MacroEngine.ButtonForward) return "Forward";
+            return "Button " + button;
+        }
+
+        private void RefreshStepList()
+        {
+            _lstSteps.BeginUpdate();
+            _lstSteps.Items.Clear();
+            if (_selectedMacro >= 0 && _selectedMacro < _profiles.Active.Macros.Count)
+            {
+                List<MacroStep> steps = _profiles.Active.Macros[_selectedMacro].Steps;
+                for (int i = 0; i < steps.Count; i++)
+                    _lstSteps.Items.Add(DescribeStep(steps[i]));
+            }
+            _lstSteps.EndUpdate();
+        }
+
+        private static string DescribeStep(MacroStep step)
+        {
+            switch (step.Type)
+            {
+                case MacroStepType.KeyDown:
+                    return KeyName(step.Code) + "  down";
+                case MacroStepType.KeyUp:
+                    return KeyName(step.Code) + "  up";
+                case MacroStepType.Delay:
+                    return "wait " + step.Delay + " ms";
+                case MacroStepType.MouseDown:
+                    return MouseName(step.Code) + "  down";
+                case MacroStepType.MouseUp:
+                    return MouseName(step.Code) + "  up";
+            }
+            return "?";
+        }
+
+        private static string MouseName(int button)
+        {
+            if (button == MacroEngine.ButtonLeft) return "Left click";
+            if (button == MacroEngine.ButtonRight) return "Right click";
+            if (button == MacroEngine.ButtonMiddle) return "Middle click";
+            return "Mouse " + button;
+        }
+
+        /// <summary>USB HID usage names for the keys people actually record;
+        /// anything else falls back to its virtual-key code.</summary>
+        private static string KeyName(int vk)
+        {
+            if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)vk).ToString();
+            if (vk >= 0x70 && vk <= 0x7B) return "F" + (vk - 0x6F);
+
+            switch (vk)
+            {
+                case 0x08: return "Backspace";
+                case 0x09: return "Tab";
+                case 0x0D: return "Enter";
+                case 0x10: return "Shift";
+                case 0x11: return "Ctrl";
+                case 0x12: return "Alt";
+                case 0x1B: return "Esc";
+                case 0x20: return "Space";
+                case 0x21: return "Page Up";
+                case 0x22: return "Page Down";
+                case 0x23: return "End";
+                case 0x24: return "Home";
+                case 0x25: return "Left";
+                case 0x26: return "Up";
+                case 0x27: return "Right";
+                case 0x28: return "Down";
+                case 0x2C: return "Print Screen";
+                case 0x2D: return "Insert";
+                case 0x2E: return "Delete";
+                case 0x5B: return "Left Win";
+                case 0x5C: return "Right Win";
+                case 0xA0: return "Left Shift";
+                case 0xA1: return "Right Shift";
+                case 0xA2: return "Left Ctrl";
+                case 0xA3: return "Right Ctrl";
+                case 0xA4: return "Left Alt";
+                case 0xA5: return "Right Alt";
+                case 0xBA: return ";";
+                case 0xBB: return "=";
+                case 0xBC: return ",";
+                case 0xBD: return "-";
+                case 0xBE: return ".";
+                case 0xBF: return "/";
+                case 0xC0: return "`";
+                case 0xDB: return "[";
+                case 0xDC: return "\\";
+                case 0xDD: return "]";
+                case 0xDE: return "'";
+            }
+            return "VK 0x" + vk.ToString("X2");
+        }
+
+        private void RefreshNameBox()
+        {
+            _suppressMacro = true;
+            if (_selectedMacro >= 0 && _selectedMacro < _profiles.Active.Macros.Count)
+                _txtName.Text = _profiles.Active.Macros[_selectedMacro].Name;
+            else
+                _txtName.Text = "";
+            _suppressMacro = false;
+        }
+
+        private void RefreshAssignCombo()
+        {
+            _suppressMacro = true;
+            _cboAssign.SelectedIndex = -1;
+            if (_selectedMacro >= 0)
+            {
+                int button = _profiles.Active.ButtonFor(_selectedMacro);
+                if (button >= 0)
+                    _cboAssign.SelectedIndex = ComboFromButton(button);
+            }
+            _suppressMacro = false;
+        }
+
+        public void RefreshMacroUi()
+        {
+            RefreshProfileUi();
+            RefreshMacroList();
+            RefreshStepList();
+            RefreshNameBox();
+            RefreshAssignCombo();
+            RefreshRecordButtons();
+        }
+
+        public void ShowPage(int index)
+        {
+            if (index < 0 || index > 1)
                 return;
-
-            Point origin = PointToScreen(Point.Empty);
-            Rectangle client = new Rectangle(origin, ClientSize);
-
-            RECT frame;
-            if (!GetWindowRect(Handle, out frame))
-                return;
-            Rectangle window = Rectangle.FromLTRB(frame.Left, frame.Top, frame.Right, frame.Bottom);
-
-            Bitmap bmp = Glass.Build(window, client, ClientSize, ref _glassSig);
-            if (bmp == null)
-                return; // unchanged (or unsampleable): keep the current backdrop
-
-            _glassAt = DateTime.UtcNow;
-            if (_glass != null)
-                _glass.Dispose();
-            _glass = bmp;
-            BackgroundImage = _glass;
-            BackgroundImageLayout = ImageLayout.None;
-
-            // The DPI box is a native edit control and cannot be transparent, so
-            // tint it to the glass underneath instead of leaving a visible hole.
-            ValueBox.BackColor = Darken(Glass.Average(_glass, ValueBox.Bounds), 0.88);
-
+            _page = index;
+            for (int i = 0; i < _dpiPage.Length; i++)
+                _dpiPage[i].Visible = index == 0;
+            for (int i = 0; i < _macroPage.Length; i++)
+                _macroPage[i].Visible = index == 1;
+            if (_tabBar.Selected != index)
+                _tabBar.Selected = index;
             Invalidate();
         }
 
-        private static Color Darken(Color c, double amount)
-        {
-            return Color.FromArgb(
-                (int)(c.R * amount),
-                (int)(c.G * amount),
-                (int)(c.B * amount));
-        }
+        // ---------------------------------------------------------- pages
 
         public bool StartupChecked
         {
@@ -1423,15 +1995,6 @@ namespace KeychronDpi
             {
                 if (_tip != null)
                     _tip.Dispose();
-                if (_glassTimer != null)
-                    _glassTimer.Dispose();
-                if (_glass != null)
-                {
-                    if (ReferenceEquals(BackgroundImage, _glass))
-                        BackgroundImage = null;
-                    _glass.Dispose();
-                    _glass = null;
-                }
             }
             base.Dispose(disposing);
         }
@@ -1541,10 +2104,13 @@ namespace KeychronDpi
             using (SolidBrush b = new SolidBrush(_dot))
                 g.FillEllipse(b, 20f * s, 20f * s, 8f * s, 8f * s);
 
-            using (Pen pen = new Pen(Theme.GlassHairline, 1f))
+            if (_page == 0)
             {
-                g.DrawLine(pen, 20f * s, 100f * s, 400f * s, 100f * s);
-                g.DrawLine(pen, 20f * s, 228f * s, 400f * s, 228f * s);
+                using (Pen pen = new Pen(Theme.Line, 1f))
+                {
+                    g.DrawLine(pen, 20f * s, 100f * s, 400f * s, 100f * s);
+                    g.DrawLine(pen, 20f * s, 228f * s, 400f * s, 228f * s);
+                }
             }
         }
 
@@ -1558,43 +2124,18 @@ namespace KeychronDpi
         {
             base.OnShown(e);
             ApplyDarkFrame();
-            RefreshGlass(true);
         }
 
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
             ApplyDarkFrame();
-            RefreshGlass();
         }
 
         private void ApplyDarkFrame()
         {
-            try
-            {
-                int enabled = 1;
-                if (DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int)) != 0)
-                    DwmSetWindowAttribute(Handle, 19, ref enabled, sizeof(int));
-            }
-            catch (Exception)
-            {
-            }
+            DarkFrame.Apply(Handle);
         }
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         protected override void OnResize(EventArgs e)
         {
@@ -1632,8 +2173,6 @@ namespace KeychronDpi
             base.WndProc(ref m);
             if (m.Msg == 0x0219 && DeviceChanged != null)
                 DeviceChanged();
-            else if (m.Msg == 0x0232)      // WM_EXITSIZEMOVE: the window moved
-                RefreshGlass();
             else if (m.Msg == 0x0086)      // WM_NCACTIVATE
                 ApplyDarkFrame();
         }

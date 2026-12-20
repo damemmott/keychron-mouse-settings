@@ -3,7 +3,7 @@
 A tiny Windows tray app for changing the DPI of a Keychron gaming mouse
 (tested on the **Keychron G6 HE UltraLight Wireless Mouse**).
 
-No vendor software, no installer, no runtime to download — one ~70 KB
+No vendor software, no installer, no runtime to download — one ~90 KB
 executable that talks to the mouse directly over USB HID.
 
 ![window](docs/screenshot.png)
@@ -19,11 +19,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # needs nothin
 
 ## Features
 
-- **Frosted-glass window**: the panel is translucent and shows a live, blurred,
-  darkened snapshot of whatever is behind it (an iOS-style glass look), with
-  hairline-outlined controls floating on top. It re-samples every couple of
-  seconds while the window is open — and skips the work entirely when nothing
-  behind it has moved.
+- **Two tabs**: the DPI controls you already had, plus a **Macros** tab.
+- **Macros**: build a sequence of key presses, mouse clicks and delays, either
+  by **recording** what you type (Esc stops, nothing leaks to the focused app)
+  or by adding steps one at a time. Name it, then **assign it to a mouse
+  button** — Middle, Back or Forward. The button plays the macro while the app
+  runs (in the tray is fine) and behaves normally when it is not running.
+- **Profiles**: a profile is a named set of macros *and* DPI presets. Create,
+  rename or switch profiles from the dropdown; switching loads that profile's
+  presets into the slider, the buttons and the registry.
 - **Slider** across the mouse's full range (50–40,000 in steps of 50 for the G6 HE),
   committed when you let go of the handle.
 - **Type an exact DPI** into the big number box and press Enter (or click away).
@@ -49,13 +53,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # needs nothin
 - DPI-aware window that reattaches itself if the receiver is unplugged and
   plugged back in.
 
+![macros](docs/macros.png)
+
 ## Usage
 
 1. Run `dist\KeychronDpi.exe`. The window opens; the tray icon appears.
 2. Drag the slider, type a value, or click a preset. The change is written to
    the mouse after a short debounce (~350 ms) and read back for confirmation.
 3. Right-click a preset to save the DPI you are currently using.
-4. Close the window to keep it in the tray; use the tray icon (or menu) to
+4. On the **Macros** tab: **New** to create a macro, **● Record** then type the
+   keys (Esc stops), or **+ 100 ms** / **Left click** to add steps by hand.
+   Pick a button in **Assign to** and press **Assign** to bind it.
+5. Close the window to keep it in the tray; use the tray icon (or menu) to
    bring it back. Use **Exit** in the tray menu to quit for real.
 
 ## Building
@@ -71,8 +80,8 @@ This regenerates `app.ico` and produces:
 
 | file | size | purpose |
 | --- | --- | --- |
-| `dist\KeychronDpi.exe` | ~69 KB | the tray app (WinForms, .NET Framework 4.8) |
-| `dist\kbd-diag.exe`  | ~62 KB | console diagnostics / manual control |
+| `dist\KeychronDpi.exe` | ~89 KB | the tray app (WinForms, .NET Framework 4.8) |
+| `dist\kbd-diag.exe`  | ~82 KB | console diagnostics / manual control |
 
 `kbd-diag.exe` prints the detected model, range, step, stage and battery, and
 can set the DPI by hand:
@@ -101,27 +110,25 @@ answer `0xB6` on usage page `0xFFC1`.
   plus the active stage; the status report's stage data is stale, so `0x49` is
   authoritative.
 
-**The glass backdrop** (`Glass` in `src/Ui.cs`) is rendered by hand, because
-Windows' own acrylic/mica backdrops only show through windows that draw with
-alpha — plain GDI content, which is what WinForms gives you, is painted over
-them. Every 2 s while the window is open it:
+**Macros and profiles** are stored in JSON at
+`%APPDATA%\KeychronDpi\profiles.json` (`src/Profiles.cs`). A profile holds its
+own DPI presets, its macro list and its button assignments; the active
+profile's presets are mirrored into `HKCU\Software\KeychronDpi` so the tray
+menu, older builds and the test suite all see them where they always have.
+The registry also wins on startup, which is what keeps an external edit (or a
+test teardown) from being overwritten by a stale copy.
 
-1. copies the screen rectangle behind the window (`CopyFromScreen`, 44 px of
-   margin),
-2. replaces the window's own pixels with an edge-extended fill, so the app never
-   blurs itself into its own background,
-3. runs two separable sliding-window box blurs (radius 13 ≈ a Gaussian),
-4. tints it 75 % toward the panel colour and adds a soft top sheen, then
-5. installs the result as the form's `BackgroundImage`, which is also what the
-   transparent child controls paint themselves against.
+Macros run in the app, not in the mouse — Keychron's on-board macro protocol is
+undocumented, so this stays honest about what it does (`src/MacroEngine.cs`):
 
-Controls draw translucent white fills on top of that, so they pick up whatever
-colour is behind them. A sparse ring of 40 pixels around the window is sampled
-before any of the heavy work: if it matches the previous sample, the blur is
-skipped entirely, which is what keeps the cost near zero when nothing behind the
-window is moving. The DPI box is a native edit control and cannot be
-transparent, so its background is set to the average colour of the glass
-underneath it.
+- a **low-level mouse hook** watches Middle / Back / Forward and, when one of
+  them has a macro assigned, plays it and swallows the button; unassigned
+  buttons pass straight through, so the mouse behaves normally;
+- a **low-level keyboard hook** is installed only while recording: it captures
+  key down/up pairs, swallows them so nothing types into the focused window,
+  and stops on Esc (Esc is not recorded);
+- playback runs on a worker thread with `keybd_event` / `mouse_event`, stamped
+  with a marker so a recording session can never capture its own playback.
 
 Code lives in `src/`:
 
@@ -129,7 +136,9 @@ Code lives in `src/`:
 | --- | --- |
 | `Hid.cs` | HID enumeration, overlapped read/write, feature reports (P/Invoke) |
 | `Keychron.cs` | the mouse protocols (8k / 4k / 1k), model table, DPI read/write |
-| `Ui.cs` | theme, glass backdrop, slider, preset buttons, toggle, main window |
+| `Profiles.cs` | profile / macro model and the JSON store, registry migration |
+| `MacroEngine.cs` | mouse + keyboard hooks, macro recording and playback |
+| `Ui.cs` | theme, tab bar, slider, preset buttons, macro page, main window |
 | `Program.cs` | tray icon, menu, config, single-instance handling, polling |
 
 `src/Keychron.cs` also carries implementations of Keychron's *4k* and *1k*
@@ -141,8 +150,12 @@ protocols so other Keychron mice work unchanged.
   USB; Bluetooth is not supported by these protocols.
 - Only the DPI stage currently active on the mouse is changed; the other four
   stages are left untouched.
+- Macros play **while this app is running** (the tray counts as running); they
+  are not written to the mouse, because Keychron's on-board macro protocol is
+  undocumented. With the app closed the buttons behave normally.
 - Settings are stored per user in `HKCU\Software\KeychronDpi`
-  (`Preset0`–`Preset4`, `WindowX`, `WindowY`).
+  (`Preset0`–`Preset4`, `WindowX`, `WindowY`) and profiles/macros in
+  `%APPDATA%\KeychronDpi\profiles.json`.
 - The mouse must be on (receiver plugged in). If it sleeps, the window shows
   "Mouse not found" and retries automatically.
 
@@ -157,7 +170,7 @@ exercised end to end against the real mouse (`tools\finaltest.ps1`).
 
 An automated sanity suite lives in
 **[`damemmott/keychron-dpi-test-suite`](https://github.com/damemmott/keychron-dpi-test-suite)** —
-22 cases across four tags (build artifacts, tray lifecycle, HID detection, UI-to-hardware
+25 cases across four tags (build artifacts, tray lifecycle, HID detection, UI-to-hardware
 interaction), driven by a dependency-free PowerShell runner that writes a JUnit report and window
 screenshots. The hardware cases skip automatically when no mouse is attached, and GitHub Actions
 runs the rest on every push:

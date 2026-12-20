@@ -41,6 +41,53 @@ namespace KeychronDpi
             return values;
         }
 
+        /// <summary>
+        /// Reads Preset0-4 as stored. Returns false when the registry has none
+        /// of them, so a caller that is adopting these values never replaces
+        /// real data with the built-in defaults just because a key is absent.
+        /// </summary>
+        public static bool TryLoadPresets(out int[] values)
+        {
+            values = null;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SubKey))
+                {
+                    if (key == null)
+                        return false;
+
+                    int[] found = new int[5];
+                    bool any = false;
+                    for (int i = 0; i < 5; i++)
+                    {
+                        object raw = key.GetValue("Preset" + i);
+                        if (!(raw is int))
+                            continue;
+                        int value = (int)raw;
+                        if (value < 50 || value > 60000)
+                            continue;
+                        found[i] = value;
+                        any = true;
+                    }
+                    if (!any)
+                        return false;
+
+                    // A partially populated key still counts: fill the gaps.
+                    for (int i = 0; i < 5; i++)
+                    {
+                        if (found[i] == 0)
+                            found[i] = DefaultPresets[i];
+                    }
+                    values = found;
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static void SavePreset(int index, int value)
         {
             try
@@ -179,6 +226,7 @@ namespace KeychronDpi
         private readonly Thread _showThread;
 
         private int[] _presets;
+        private readonly Profiles _profiles;
         private int _pendingDpi = -1;
         private MouseState _lastState;
         private bool _busy;
@@ -188,9 +236,10 @@ namespace KeychronDpi
 
         public TrayApp(bool startHidden)
         {
-            _presets = Config.LoadPresets();
+            _profiles = new Profiles();
+            _presets = _profiles.Active.Presets;
 
-            _form = new MainForm();
+            _form = new MainForm(_profiles);
             _form.SetPresets(_presets);
             _form.StartupChecked = Config.StartWithWindows;
             _form.DpiCommitted += OnDpiCommitted;
@@ -199,6 +248,11 @@ namespace KeychronDpi
             _form.StartupChanged += OnStartupChanged;
             _form.HiddenToTray += delegate { _form.ShowHintOnce(_tray); };
             _form.DeviceChanged += OnDeviceChanged;
+            _form.ActiveProfileChanged += OnActiveProfileChanged;
+
+            // Buttons bound to a macro play it from here; unbound buttons are
+            // passed straight through, so the mouse behaves normally.
+            MacroEngine.InstallMouseHook(OnMouseButton);
 
             _tray = new NotifyIcon();
             _tray.Icon = AppIcon.Get();
@@ -276,9 +330,6 @@ namespace KeychronDpi
                     _positionRestored = true;
                     _form.RestorePosition();
                 }
-                // Sample the backdrop while the window is still hidden so the
-                // first frame already has the blur behind it.
-                _form.RefreshGlass(true);
                 _form.Show();
             }
             if (_form.WindowState == FormWindowState.Minimized)
@@ -423,8 +474,31 @@ namespace KeychronDpi
             int value = _lastState.Dpi;
             _presets[index] = value;
             Config.SavePreset(index, value);
+            _profiles.Save();   // _presets is the active profile's own array
             _form.SetPresetValue(index, value);
             BuildMenu();
+        }
+
+        /// <summary>A profile was selected, added, renamed or deleted: its
+        /// presets become the live ones, in the UI, the registry and the menu.</summary>
+        private void OnActiveProfileChanged(int index)
+        {
+            _presets = _profiles.Active.Presets;
+            for (int i = 0; i < _presets.Length; i++)
+                Config.SavePreset(i, _presets[i]);
+            _form.SetPresets(_presets);
+            BuildMenu();
+        }
+
+        /// <summary>Mouse hook: true swallows the button (and its release).</summary>
+        private bool OnMouseButton(int button)
+        {
+            Profile profile = _profiles.Active;
+            int index = profile.AssignmentFor(button);
+            if (index < 0 || index >= profile.Macros.Count)
+                return false;
+            MacroEngine.Play(profile.Macros[index]);
+            return true;
         }
 
         private void OnStartupChanged(bool enabled)
@@ -564,6 +638,8 @@ namespace KeychronDpi
                     _retryTimer.Dispose();
                 if (_pollTimer != null)
                     _pollTimer.Dispose();
+                MacroEngine.StopRecording();
+                MacroEngine.RemoveMouseHook();
                 if (_showEvent != null)
                     _showEvent.Close();
                 _mouse.Dispose();

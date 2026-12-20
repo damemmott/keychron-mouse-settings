@@ -156,15 +156,21 @@ Set-ItemProperty 'HKCU:\Software\KeychronDpi' -Name Preset4 -Value 6400 -Type DW
 
 Write-Host '=== start-with-windows toggle ==='
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$before = (Get-ItemProperty $run -ErrorAction SilentlyContinue).KeychronDpi
 Click-Client 38 254 | Out-Null
 Start-Sleep -Milliseconds 500
-$on = (Get-ItemProperty $run -ErrorAction SilentlyContinue).KeychronDpi
-Write-Host "  after on : $on"
+$afterOne = (Get-ItemProperty $run -ErrorAction SilentlyContinue).KeychronDpi
+Write-Host "  before : $before"
+Write-Host "  click 1: $afterOne"
+# State-independent: the entry must flip on the first click and come back
+# exactly as it started on the second, whatever it started as.
+if ("$before" -ne "$afterOne") { Write-Host 'PASS  toggle flips the Run entry' } else { Write-Host 'FAIL  toggle flips the Run entry'; $script:fail++ }
+
 Click-Client 38 254 | Out-Null
 Start-Sleep -Milliseconds 500
-$off = (Get-ItemProperty $run -ErrorAction SilentlyContinue).KeychronDpi
-Write-Host "  after off: $off"
-if ($on -ne $null -and $off -eq $null) { Write-Host 'PASS  startup toggle' } else { Write-Host 'FAIL  startup toggle'; $script:fail++ }
+$afterTwo = (Get-ItemProperty $run -ErrorAction SilentlyContinue).KeychronDpi
+Write-Host "  click 2: $afterTwo"
+if ("$before" -eq "$afterTwo") { Write-Host 'PASS  toggle restores the Run entry' } else { Write-Host 'FAIL  toggle restores the Run entry'; $script:fail++ }
 
 Write-Host '=== close hides to tray, second launch reopens ==='
 [UiF]::PostMessage($h, 0x0112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null
