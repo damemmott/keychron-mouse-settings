@@ -11,6 +11,9 @@ executable that talks to the mouse directly over USB HID.
 
 ## Quick start
 
+Grab `KeychronDpi.exe` from the [latest release](../../releases/latest) and run it,
+or build it yourself — nothing but Windows is needed:
+
 ```powershell
 git clone https://github.com/damemmott/keychron-mouse-settings.git
 cd keychron-mouse-settings
