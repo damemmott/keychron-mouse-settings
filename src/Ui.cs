@@ -708,6 +708,7 @@ namespace KeychronDpi
         private string[] _items;
         private int _selected = -1;
         private bool _hover;
+        private ContextMenuStrip _menu;
 
         public event Action<int> Selected;
 
@@ -720,6 +721,19 @@ namespace KeychronDpi
             Cursor = Cursors.Hand;
             Height = 22;
             _items = items ?? new string[0];
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // The menu is built once and reused: disposing a ContextMenuStrip
+            // from its own Closed event leaves ToolStripManager holding a
+            // disposed strip, and the next Show() crashes on it.
+            if (disposing && _menu != null)
+            {
+                _menu.Dispose();
+                _menu = null;
+            }
+            base.Dispose(disposing);
         }
 
         public int SelectedIndex
@@ -815,12 +829,16 @@ namespace KeychronDpi
             if (e.Button != MouseButtons.Left || _items.Length == 0)
                 return;
 
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Renderer = new DarkRenderer();
-            menu.ShowImageMargin = false;
-            menu.ForeColor = Theme.Text;
-            menu.BackColor = Theme.Card;
+            if (_menu == null)
+            {
+                _menu = new ContextMenuStrip();
+                _menu.Renderer = new DarkRenderer();
+                _menu.ShowImageMargin = false;
+                _menu.ForeColor = Theme.Text;
+                _menu.BackColor = Theme.Card;
+            }
 
+            _menu.Items.Clear();
             for (int i = 0; i < _items.Length; i++)
             {
                 int index = i;
@@ -834,10 +852,9 @@ namespace KeychronDpi
                     if (Selected != null)
                         Selected(index);
                 };
-                menu.Items.Add(item);
+                _menu.Items.Add(item);
             }
-            menu.Closed += delegate { menu.Dispose(); };
-            menu.Show(this, new Point(0, Height));
+            _menu.Show(this, new Point(0, Height));
         }
     }
 
